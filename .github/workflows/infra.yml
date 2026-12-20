@@ -1,0 +1,76 @@
+name: Infra (Terraform)
+
+# PRs plan stage and prod. Merging to main applies stage only; prod is applied by release.yml.
+on:
+  pull_request:
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+  push:
+    branches: [main]
+    paths: ["infra/**", ".github/workflows/infra.yml"]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+  AWS_ACCOUNT_ID: "274747834986"
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [stage, prod]
+    defaults:
+      run:
+        working-directory: infra/envs/${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/fpl-ultimate-v2-${{ matrix.env }}-plan
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+      - run: terraform fmt -check -recursive ../..
+      - run: terraform init -input=false
+      - run: terraform validate
+      - id: plan
+        run: terraform plan -input=false -no-color -lock-timeout=60s 2>&1 | tee plan.txt
+      - uses: actions/github-script@v7
+        if: always()
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'infra/envs/${{ matrix.env }}/plan.txt';
+            const plan = fs.existsSync(path) ? fs.readFileSync(path, 'utf8').slice(-60000) : 'no plan output';
+            const body = `### Terraform plan: \`${{ matrix.env }}\`\n\`\`\`\n${plan}\n\`\`\``;
+            await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+
+  apply-stage:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: stage
+    concurrency: infra-stage
+    defaults:
+      run:
+        working-directory: infra/envs/stage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/fpl-ultimate-v2-stage-apply
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -auto-approve -lock-timeout=60s
