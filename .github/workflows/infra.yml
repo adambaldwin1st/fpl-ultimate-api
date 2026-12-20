@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [stage, prod]
+        env: [shared, stage, prod]
     defaults:
       run:
         working-directory: infra/envs/${{ matrix.env }}
@@ -55,8 +55,29 @@ jobs:
             const body = `### Terraform plan: \`${{ matrix.env }}\`\n\`\`\`\n${plan}\n\`\`\``;
             await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
 
+  apply-shared:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: shared
+    concurrency: infra-shared
+    defaults:
+      run:
+        working-directory: infra/envs/shared
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/fpl-ultimate-v2-shared-apply
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -auto-approve -lock-timeout=60s
+
   apply-stage:
     if: github.event_name == 'push'
+    needs: apply-shared
     runs-on: ubuntu-latest
     environment: stage
     concurrency: infra-stage
